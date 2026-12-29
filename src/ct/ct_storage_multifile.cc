@@ -156,7 +156,17 @@ bool CtStorageMultiFile::save_treestore(const fs::path& dir_path,
                 &_pCtMainWin->get_tree_store(), syncPending.nodes_to_write_dict);
             // at the time of saving, an embedded file could be cut and pasted from one node text buffer to another
             // so only after all the nodes are saved we can remove the files that belong to a node and are no longer referenced
-            std::list<fs::path> embFiles_referenced;
+            // (regardless of embfileMFNameOnDisk, as a node that was not rewritten can still refer to a file by name)
+            auto f_is_referenced = [](const CtTreeIter& ct_tree_iter, const fs::path& filename)->bool{
+                for (CtAnchoredWidget* pAnchoredWidget : ct_tree_iter.get_anchored_widgets_fast()) {
+                    if (CtAnchWidgType::ImageEmbFile == pAnchoredWidget->get_type() and
+                        dynamic_cast<CtImageEmbFile*>(pAnchoredWidget)->get_file_name() == filename)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
             bool any_hier{false};
             for (const std::pair<CtTreeIter, CtStorageNodeState>& node_pair : nodes_to_write) {
                 const CtTreeIter& ct_tree_iter = node_pair.first;
@@ -176,15 +186,6 @@ bool CtStorageMultiFile::save_treestore(const fs::path& dir_path,
                 }
                 if (not any_hier and node_state.hier) {
                     any_hier = true;
-                }
-                if (_pCtConfig->embfileMFNameOnDisk) {
-                    for (CtAnchoredWidget* pAnchoredWidget : ct_tree_iter.get_anchored_widgets_fast()) {
-                        if (CtAnchWidgType::ImageEmbFile == pAnchoredWidget->get_type()) {
-                            auto pCtImageEmbFile = dynamic_cast<CtImageEmbFile*>(pAnchoredWidget);
-                            embFiles_referenced.push_back(curr_node_dirpath / pCtImageEmbFile->get_file_name());
-                            //spdlog::debug("++ referenced {}/{}", curr_node_dirpath.c_str(), pCtImageEmbFile->get_file_name().c_str());
-                        }
-                    }
                 }
             }
             if (not syncPending.nodes_to_rm_set.empty()) {
@@ -207,7 +208,7 @@ bool CtStorageMultiFile::save_treestore(const fs::path& dir_path,
                         if (filename != NODE_XML and
                             filename != SUBNODES_LST and
                             not CtStrUtil::is_256sum(filename.stem()) and
-                            embFiles_referenced.end() == std::find(embFiles_referenced.begin(), embFiles_referenced.end(), filepath))
+                            not f_is_referenced(ct_tree_iter, filename))
                         {
                             spdlog::debug("-- rm {} as not referenced", filepath.c_str());
                             fs::remove(filepath);

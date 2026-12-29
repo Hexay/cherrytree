@@ -21,6 +21,7 @@
  * MA 02110-1301, USA.
  */
 
+#include "ct_actions.h"
 #include "ct_app.h"
 #include "ct_misc_utils.h"
 #include "ct_storage_control.h"
@@ -93,6 +94,40 @@ void assert_smart_quotes(CtMainWin* pWin)
     while (g_main_context_pending(nullptr)) g_main_context_iteration(nullptr, false);
 }
 
+// an embedded file saved with its name on disk must survive the save of a node that only changed position,
+// also after the option was turned off
+void assert_multifile_embfile_name_on_disk(CtMainWin* pWin)
+{
+    pWin->get_ct_config()->embfileMFNameOnDisk = true;
+    pWin->file_save_as((pWin->get_ct_tmp()->getHiddenDirPath("UT_embfile") / "doc").string(), CtDocType::MultiFile, "");
+    pWin->get_ct_config()->embfileMFNameOnDisk = false;
+
+    CtTreeStore& tree_store = pWin->get_tree_store();
+    // the first node "e" is shared, its master has the embedded file
+    const gint64 node_id = tree_store.get_node_from_node_name("e").get_node_id_data_holder();
+    const fs::path embfile_path = pWin->get_ct_storage()->get_embedded_filepath(tree_store.get_node_from_node_id(node_id), "йцукенгшщз.txt");
+    ASSERT_TRUE(fs::is_regular_file(embfile_path));
+    const std::string embfile_content = Glib::file_get_contents(embfile_path.string());
+    const fs::path not_referenced_path = embfile_path.parent_path() / "not_referenced.txt";
+    Glib::file_set_contents(not_referenced_path.string(), "test");
+
+    // moving "d" below both nodes "e" also changes their position
+    pWin->get_tree_view().set_cursor_safe(tree_store.get_node_from_node_name("d"));
+    pWin->get_ct_actions()->node_down();
+    pWin->get_ct_actions()->node_down();
+    const CtStorageNodeState node_state = pWin->get_ct_storage()->get_storage_sync_pending()->nodes_to_write_dict.at(node_id);
+    ASSERT_TRUE(node_state.hier);
+    ASSERT_FALSE(node_state.buff);
+    ASSERT_TRUE(pWin->file_save(false/*need_vacuum*/));
+
+    ASSERT_TRUE(fs::is_regular_file(embfile_path));
+    EXPECT_EQ(embfile_content, Glib::file_get_contents(embfile_path.string()));
+    EXPECT_FALSE(fs::exists(not_referenced_path));
+
+    // run the queued idle callbacks before the window is removed
+    while (g_main_context_pending(nullptr)) g_main_context_iteration(nullptr, false);
+}
+
 } // namespace
 
 class TestCtApp : public CtApp
@@ -158,6 +193,7 @@ void TestCtApp::_run_test(const fs::path doc_filepath_from, const fs::path doc_f
         assert_multi_node_selection(pWin);
         assert_txt_export_to_subfolders(pWin);
         assert_smart_quotes(pWin);
+        assert_multifile_embfile_name_on_disk(pWin);
         pWin->force_exit() = true;
         remove_window(*pWin);
         return;
